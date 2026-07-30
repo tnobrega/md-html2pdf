@@ -7,11 +7,16 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from redis import Redis
+from rq import Queue
+from rq.exceptions import NoSuchJobError
+from rq.job import Job
 
 from app import cache
+from app import jobs as jobs_mod
 from app.auth import require_api_key
 from app.config import Settings, get_settings
 from app.renderer import _resolve_host, render_pdf
+from app.schemas import JobCreated, JobStatus
 
 
 @asynccontextmanager
@@ -130,3 +135,83 @@ def convert(
 
     cache.store_pdf(redis, html, allow_external, pdf, settings.cache_ttl_seconds)
     return Response(pdf, media_type="application/pdf", headers={"X-Cache": "MISS"})
+
+
+def get_queue(redis: Redis = Depends(get_redis)) -> Queue:
+    return Queue(jobs_mod.QUEUE_NAME, connection=redis)
+
+
+_STATUS_MAP = {
+    "queued": "queued",
+    "deferred": "queued",
+    "scheduled": "queued",
+    "started": "started",
+    "finished": "finished",
+    "failed": "failed",
+    "stopped": "failed",
+    "canceled": "failed",
+}
+
+
+def _fetch_job(job_id: str, redis: Redis) -> Job:
+    try:
+        return Job.fetch(job_id, connection=redis)
+    except NoSuchJobError:
+        raise HTTPException(404, "Job não encontrado")
+
+
+def _job_error(job: Job) -> str | None:
+    try:
+        result = job.latest_result()
+    except Exception:
+        return None
+    if result is not None and result.type == result.Type.FAILED:
+        return result.exc_string
+    return None
+
+
+@app.post(
+    "/jobs",
+    status_code=202,
+    dependencies=[Depends(require_api_key)],
+    response_model=JobCreated,
+)
+def create_job(
+    html: str = Depends(get_html_input),
+    allow_external: bool = Depends(get_allow_external),
+    settings: Settings = Depends(get_settings),
+    queue: Queue = Depends(get_queue),
+) -> JobCreated:
+    job = queue.enqueue(
+        jobs_mod.render_job,
+        html,
+        allow_external,
+        job_timeout=settings.job_timeout_seconds,
+        result_ttl=settings.result_ttl_seconds,
+        failure_ttl=settings.result_ttl_seconds,
+    )
+    status = _STATUS_MAP.get(job.get_status(), "queued")
+    return JobCreated(job_id=job.id, status=status)
+
+
+@app.get(
+    "/jobs/{job_id}",
+    dependencies=[Depends(require_api_key)],
+    response_model=JobStatus,
+)
+def job_status(job_id: str, redis: Redis = Depends(get_redis)) -> JobStatus:
+    job = _fetch_job(job_id, redis)
+    status = _STATUS_MAP.get(job.get_status(), "queued")
+    return JobStatus(job_id=job_id, status=status, error=_job_error(job))
+
+
+@app.get("/jobs/{job_id}/pdf", dependencies=[Depends(require_api_key)])
+def job_pdf(job_id: str, redis: Redis = Depends(get_redis)) -> Response:
+    job = _fetch_job(job_id, redis)
+    status = _STATUS_MAP.get(job.get_status(), "queued")
+    if status != "finished":
+        raise HTTPException(409, f"Job ainda não concluído (status: {status})")
+    pdf = job.return_value()
+    if not isinstance(pdf, bytes):
+        raise HTTPException(410, "Resultado do job expirou")
+    return Response(pdf, media_type="application/pdf")
