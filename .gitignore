@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+.pytest_cache/
+*.pdf
+.DS_Store
+
+# nunca versionar documentos de teste/evidência
+/*.html
+
+# specs de design locais (não publicar)
+docs/superpowers/specs/
