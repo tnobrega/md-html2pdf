@@ -1,5 +1,6 @@
 """API do serviço html2pdf."""
 
+import ipaddress
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Annotated
@@ -10,7 +11,7 @@ from redis import Redis
 from app import cache
 from app.auth import require_api_key
 from app.config import Settings, get_settings
-from app.renderer import render_pdf
+from app.renderer import _resolve_host, render_pdf
 
 
 @asynccontextmanager
@@ -20,7 +21,36 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="html2pdf", lifespan=lifespan)
+def check_client_allowed(
+    request: Request, settings: Settings = Depends(get_settings)
+) -> None:
+    """Se ALLOWED_CLIENT está setado, só aceita requests vindos do IP para o
+    qual esse nome de container resolve (DNS interno do Docker), além de
+    loopback (healthcheck local). A porta na variável é ignorada: a porta de
+    origem de uma conexão TCP é efêmera, não dá para filtrar por ela.
+    """
+    if not settings.allowed_client:
+        return
+    client_host = request.client.host if request.client else None
+    try:
+        if client_host and ipaddress.ip_address(client_host).is_loopback:
+            return
+    except ValueError:
+        raise HTTPException(403, "Origem não autorizada")
+    allowed_name = settings.allowed_client.rsplit(":", 1)[0]
+    try:
+        allowed_ips = set(_resolve_host(allowed_name))
+    except OSError:
+        raise HTTPException(403, "Container permitido não encontrado no DNS")
+    if client_host not in allowed_ips:
+        raise HTTPException(403, "Origem não autorizada")
+
+
+app = FastAPI(
+    title="html2pdf",
+    lifespan=lifespan,
+    dependencies=[Depends(check_client_allowed)],
+)
 
 
 @lru_cache
