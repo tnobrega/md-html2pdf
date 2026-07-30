@@ -101,3 +101,14 @@ def test_worker_usa_cache_e_nao_rerenderiza(client, sync_queue, monkeypatch):
 
     assert client.get(f"/jobs/{job_id}", headers=AUTH).json()["status"] == "finished"
     assert chamadas == []  # veio do cache, render não foi chamado
+
+
+def test_job_com_margin(client, sync_queue):
+    resp = client.post(
+        "/jobs", json={"html": "<h1>job margem</h1>", "margin": "10mm"}, headers=AUTH
+    )
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+    assert client.get(f"/jobs/{job_id}", headers=AUTH).json()["status"] == "finished"
+    pdf = client.get(f"/jobs/{job_id}/pdf", headers=AUTH)
+    assert pdf.content[:5] == PDF_MAGIC

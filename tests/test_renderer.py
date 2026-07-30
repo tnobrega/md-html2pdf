@@ -146,3 +146,25 @@ def test_host_publico_permitido_quando_liberado(monkeypatch):
         renderer_mod, "_resolve_host", lambda host: ["93.184.216.34"]
     )
     assert renderer_mod._external_url_allowed("https://cdn.exemplo.com/logo.png")
+
+
+def test_render_pdf_aceita_margin():
+    pdf = render_pdf("<h1>margem</h1>", margin="12mm")
+    assert pdf[:5] == b"%PDF-"
+
+
+@pytest.mark.parametrize("valido", ["12mm", "0", "1.5cm", "10mm 15mm", "1in 2in 1in 2in"])
+def test_margin_valida(valido):
+    from app.renderer import margin_is_valid
+
+    assert margin_is_valid(valido)
+
+
+@pytest.mark.parametrize(
+    "invalido",
+    ["12mm; } body { display: none", "url(http://x)", "abc", "12 mm", ""],
+)
+def test_margin_invalida(invalido):
+    from app.renderer import margin_is_valid
+
+    assert not margin_is_valid(invalido)

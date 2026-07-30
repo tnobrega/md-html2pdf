@@ -3,7 +3,7 @@
 import ipaddress
 from contextlib import asynccontextmanager
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from redis import Redis
@@ -15,8 +15,13 @@ from app import cache
 from app import jobs as jobs_mod
 from app.auth import require_api_key
 from app.config import Settings, get_settings
-from app.renderer import _resolve_host, render_pdf
+from app.renderer import _resolve_host, margin_is_valid, render_pdf
 from app.schemas import JobCreated, JobStatus
+
+
+class ConvertInput(NamedTuple):
+    html: str
+    margin: str | None
 
 
 @asynccontextmanager
@@ -69,14 +74,17 @@ def get_redis(settings: Settings = Depends(get_settings)) -> Redis:
 
 async def get_html_input(
     request: Request, settings: Settings = Depends(get_settings)
-) -> str:
-    """Extrai o HTML do request: multipart (campo 'file') ou JSON {'html': ...}."""
+) -> ConvertInput:
+    """Extrai HTML e opções do request: multipart (campos 'file' e 'margin')
+    ou JSON {'html': ..., 'margin': ...}."""
     content_type = request.headers.get("content-type", "")
     if content_type.startswith("multipart/form-data"):
-        upload = (await request.form()).get("file")
+        form = await request.form()
+        upload = form.get("file")
         if upload is None or isinstance(upload, str):
             raise HTTPException(422, "Envie o arquivo HTML no campo 'file'")
         data = await upload.read()
+        margin = form.get("margin")
     else:
         try:
             body = await request.json()
@@ -88,12 +96,19 @@ async def get_html_input(
         if not isinstance(html, str) or not html.strip():
             raise HTTPException(422, "Campo 'html' obrigatório")
         data = html.encode("utf-8")
+        margin = body.get("margin")
 
+    if margin is not None and (
+        not isinstance(margin, str) or not margin_is_valid(margin)
+    ):
+        raise HTTPException(
+            422, 'Margem inválida — use comprimentos CSS, ex: "12mm" ou "10mm 15mm"'
+        )
     if len(data) > settings.max_html_bytes:
         raise HTTPException(
             413, f"HTML excede o limite de {settings.max_html_bytes} bytes"
         )
-    return data.decode("utf-8", errors="replace")
+    return ConvertInput(data.decode("utf-8", errors="replace"), margin)
 
 
 def get_allow_external(
@@ -117,23 +132,26 @@ def health(redis: Redis = Depends(get_redis)) -> dict:
 
 @app.post("/convert", dependencies=[Depends(require_api_key)])
 def convert(
-    html: str = Depends(get_html_input),
+    payload: ConvertInput = Depends(get_html_input),
     allow_external: bool = Depends(get_allow_external),
     settings: Settings = Depends(get_settings),
     redis: Redis = Depends(get_redis),
 ) -> Response:
-    cached = cache.get_pdf(redis, html, allow_external)
+    html, margin = payload
+    cached = cache.get_pdf(redis, html, allow_external, margin)
     if cached is not None:
         return Response(
             cached, media_type="application/pdf", headers={"X-Cache": "HIT"}
         )
 
     try:
-        pdf = render_pdf(html, allow_external)
+        pdf = render_pdf(html, allow_external, margin)
     except Exception as exc:
         raise HTTPException(500, f"Falha na renderização: {exc}")
 
-    cache.store_pdf(redis, html, allow_external, pdf, settings.cache_ttl_seconds)
+    cache.store_pdf(
+        redis, html, allow_external, pdf, settings.cache_ttl_seconds, margin
+    )
     return Response(pdf, media_type="application/pdf", headers={"X-Cache": "MISS"})
 
 
@@ -177,15 +195,16 @@ def _job_error(job: Job) -> str | None:
     response_model=JobCreated,
 )
 def create_job(
-    html: str = Depends(get_html_input),
+    payload: ConvertInput = Depends(get_html_input),
     allow_external: bool = Depends(get_allow_external),
     settings: Settings = Depends(get_settings),
     queue: Queue = Depends(get_queue),
 ) -> JobCreated:
     job = queue.enqueue(
         jobs_mod.render_job,
-        html,
+        payload.html,
         allow_external,
+        payload.margin,
         job_timeout=settings.job_timeout_seconds,
         result_ttl=settings.result_ttl_seconds,
         failure_ttl=settings.result_ttl_seconds,

@@ -29,3 +29,10 @@ def test_ttl_aplicado():
     r = make_redis()
     store_pdf(r, "<h1>a</h1>", False, b"pdf", ttl=120)
     assert 0 < r.ttl(cache_key("<h1>a</h1>", False)) <= 120
+
+
+def test_margin_gera_chave_diferente():
+    r = make_redis()
+    store_pdf(r, "<h1>a</h1>", False, b"pdf-sem-margem", ttl=60)
+    assert get_pdf(r, "<h1>a</h1>", False, margin="12mm") is None
+    assert cache_key("<h1>a</h1>", False, "12mm") != cache_key("<h1>a</h1>", False, None)

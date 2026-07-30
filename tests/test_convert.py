@@ -54,3 +54,44 @@ def test_health_sem_auth(client):
     resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
+
+
+def test_convert_com_margin(client):
+    resp = client.post(
+        "/convert", json={"html": "<h1>m</h1>", "margin": "12mm"}, headers=AUTH
+    )
+    assert resp.status_code == 200
+    assert resp.content[:5] == b"%PDF-"
+
+
+def test_margins_diferentes_nao_compartilham_cache(client):
+    a = client.post("/convert", json={"html": "<h1>m</h1>"}, headers=AUTH)
+    b = client.post(
+        "/convert", json={"html": "<h1>m</h1>", "margin": "5mm"}, headers=AUTH
+    )
+    c = client.post(
+        "/convert", json={"html": "<h1>m</h1>", "margin": "5mm"}, headers=AUTH
+    )
+    assert a.headers["x-cache"] == "MISS"
+    assert b.headers["x-cache"] == "MISS"  # margem nova = render novo
+    assert c.headers["x-cache"] == "HIT"
+
+
+def test_convert_margin_invalida_422(client):
+    resp = client.post(
+        "/convert",
+        json={"html": "<h1>m</h1>", "margin": "12mm } h1 { color: red"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 422
+
+
+def test_convert_multipart_com_margin(client):
+    resp = client.post(
+        "/convert",
+        files={"file": ("p.html", b"<h1>m</h1>", "text/html")},
+        data={"margin": "8mm"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    assert resp.content[:5] == b"%PDF-"

@@ -6,11 +6,21 @@
 
 import http.client
 import ipaddress
+import re
 import socket
 from urllib import request
 from urllib.parse import urlparse
 
-from weasyprint import HTML, URLFetcher
+from weasyprint import CSS, HTML, URLFetcher
+
+# 1 a 4 comprimentos CSS ("12mm", "10mm 15mm", ...); unidade obrigatória
+# exceto para 0. Restringir o formato impede injeção de CSS via parâmetro.
+_MARGIN_TOKEN = r"(?:0|\d+(?:\.\d+)?(?:mm|cm|in|pt|px|%))"
+_MARGIN_RE = re.compile(rf"^{_MARGIN_TOKEN}(?: {_MARGIN_TOKEN}){{0,3}}$")
+
+
+def margin_is_valid(margin: str) -> bool:
+    return bool(_MARGIN_RE.match(margin))
 
 
 class ExternalAssetBlocked(Exception):
@@ -118,7 +128,14 @@ def _make_url_fetcher(allow_external: bool) -> PolicyURLFetcher:
     return PolicyURLFetcher(allow_external)
 
 
-def render_pdf(html: str, allow_external: bool = False) -> bytes:
+def render_pdf(
+    html: str, allow_external: bool = False, margin: str | None = None
+) -> bytes:
+    if margin is not None and not margin_is_valid(margin):
+        raise ValueError(f"Margem inválida: {margin!r}")
+    stylesheets = None
+    if margin:
+        stylesheets = [CSS(string=f"@page {{ margin: {margin} }}")]
     return HTML(
         string=html, url_fetcher=_make_url_fetcher(allow_external)
-    ).write_pdf()
+    ).write_pdf(stylesheets=stylesheets)
