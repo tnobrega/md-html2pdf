@@ -4,8 +4,10 @@
 (POST /convert) quanto pelo worker da fila (POST /jobs).
 """
 
+import http.client
 import ipaddress
 import socket
+from urllib import request
 from urllib.parse import urlparse
 
 from weasyprint import HTML, URLFetcher
@@ -36,6 +38,60 @@ def _external_url_allowed(url: str) -> bool:
         return False
 
 
+def _validated_ips(host: str) -> list[str]:
+    """Resolve o host e exige que TODOS os IPs sejam públicos roteáveis."""
+    try:
+        ips = _resolve_host(host)
+    except OSError as exc:
+        raise ExternalAssetBlocked(f"DNS falhou para {host}") from exc
+    try:
+        if not ips or not all(ipaddress.ip_address(ip).is_global for ip in ips):
+            raise ExternalAssetBlocked(f"{host} resolve para IP não público")
+    except ValueError as exc:
+        raise ExternalAssetBlocked(f"IP inválido para {host}") from exc
+    return ips
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Valida o IP no momento do connect e conecta exatamente nele.
+
+    Fecha a janela de DNS rebinding (TOCTOU): a resolução usada na
+    validação é a mesma usada na conexão.
+    """
+
+    def connect(self):
+        ips = _validated_ips(self.host)
+        self.sock = socket.create_connection(
+            (ips[0], self.port), self.timeout, self.source_address
+        )
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        if self._tunnel_host:
+            raise ExternalAssetBlocked("Proxy/tunnel não suportado")
+        ips = _validated_ips(self.host)
+        sock = socket.create_connection(
+            (ips[0], self.port), self.timeout, self.source_address
+        )
+        # server_hostname mantém a validação do certificado pelo nome original
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(request.HTTPHandler):
+    handler_order = 400  # antes do HTTPHandler default (500)
+
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(request.HTTPSHandler):
+    handler_order = 400
+
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
 class PolicyURLFetcher(URLFetcher):
     """URLFetcher que aplica a política de assets antes de buscar.
 
@@ -46,6 +102,8 @@ class PolicyURLFetcher(URLFetcher):
     def __init__(self, allow_external: bool):
         super().__init__(allowed_protocols=("data", "http", "https"))
         self._allow_external = allow_external
+        self.add_handler(_PinnedHTTPHandler())
+        self.add_handler(_PinnedHTTPSHandler())
 
     def fetch(self, url, headers=None):
         if not url.startswith("data:"):

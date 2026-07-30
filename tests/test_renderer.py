@@ -70,6 +70,74 @@ def test_esquemas_nao_http_bloqueados_mesmo_com_externo_liberado(url):
         fetcher(url)
 
 
+def test_dns_rebinding_bloqueado_no_connect(monkeypatch):
+    """TOCTOU: DNS responde IP público na validação e IP privado na conexão.
+
+    A validação no momento do connect (conexão pinada) precisa barrar.
+    """
+    import app.renderer as renderer_mod
+
+    respostas = iter([["93.184.216.34"], ["127.0.0.1"]])
+    monkeypatch.setattr(
+        renderer_mod, "_resolve_host", lambda host: next(respostas)
+    )
+    fetcher = _make_url_fetcher(allow_external=True)
+    with pytest.raises(ExternalAssetBlocked):
+        fetcher("http://rebind.exemplo.com/x.png")
+
+
+def test_redirect_para_destino_proibido_e_bloqueado(monkeypatch):
+    """Um host permitido não pode redirecionar para um destino proibido."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import app.renderer as renderer_mod
+
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path == "/redir":
+                self.send_response(302)
+                self.send_header(
+                    "Location",
+                    f"http://alvo.test:{self.server.server_port}/secret",
+                )
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"nunca deveria chegar aqui")
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_port
+
+    def fake_validated_ips(host):
+        if host == "primeiro.test":
+            return ["127.0.0.1"]
+        raise ExternalAssetBlocked(host)
+
+    monkeypatch.setattr(
+        renderer_mod,
+        "_external_url_allowed",
+        lambda url: "primeiro.test" in url,
+    )
+    monkeypatch.setattr(renderer_mod, "_validated_ips", fake_validated_ips)
+
+    try:
+        fetcher = _make_url_fetcher(allow_external=True)
+        with pytest.raises(ExternalAssetBlocked):
+            fetcher(f"http://primeiro.test:{port}/redir")
+        assert hits == ["/redir"]  # /secret nunca foi buscado
+    finally:
+        server.shutdown()
+
+
 def test_host_publico_permitido_quando_liberado(monkeypatch):
     import app.renderer as renderer_mod
 
