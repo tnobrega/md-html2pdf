@@ -1,0 +1,102 @@
+"""API do serviço html2pdf."""
+
+from contextlib import asynccontextmanager
+from functools import lru_cache
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from redis import Redis
+
+from app import cache
+from app.auth import require_api_key
+from app.config import Settings, get_settings
+from app.renderer import render_pdf
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if not get_settings().api_key_list:
+        raise RuntimeError("API_KEYS vazio — configure ao menos uma chave")
+    yield
+
+
+app = FastAPI(title="html2pdf", lifespan=lifespan)
+
+
+@lru_cache
+def _redis_for(url: str) -> Redis:
+    return Redis.from_url(url)
+
+
+def get_redis(settings: Settings = Depends(get_settings)) -> Redis:
+    return _redis_for(settings.redis_url)
+
+
+async def get_html_input(
+    request: Request, settings: Settings = Depends(get_settings)
+) -> str:
+    """Extrai o HTML do request: multipart (campo 'file') ou JSON {'html': ...}."""
+    content_type = request.headers.get("content-type", "")
+    if content_type.startswith("multipart/form-data"):
+        upload = (await request.form()).get("file")
+        if upload is None or isinstance(upload, str):
+            raise HTTPException(422, "Envie o arquivo HTML no campo 'file'")
+        data = await upload.read()
+    else:
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(
+                422, "Envie JSON {\"html\": \"...\"} ou multipart com campo 'file'"
+            )
+        html = body.get("html") if isinstance(body, dict) else None
+        if not isinstance(html, str) or not html.strip():
+            raise HTTPException(422, "Campo 'html' obrigatório")
+        data = html.encode("utf-8")
+
+    if len(data) > settings.max_html_bytes:
+        raise HTTPException(
+            413, f"HTML excede o limite de {settings.max_html_bytes} bytes"
+        )
+    return data.decode("utf-8", errors="replace")
+
+
+def get_allow_external(
+    x_allow_external: Annotated[str | None, Header()] = None,
+    settings: Settings = Depends(get_settings),
+) -> bool:
+    """Externos só quando liberados no ambiente E pedidos no request."""
+    return settings.allow_external_assets and (
+        (x_allow_external or "").strip().lower() == "true"
+    )
+
+
+@app.get("/health")
+def health(redis: Redis = Depends(get_redis)) -> dict:
+    try:
+        redis.ping()
+    except Exception:
+        raise HTTPException(503, "Redis indisponível")
+    return {"status": "ok"}
+
+
+@app.post("/convert", dependencies=[Depends(require_api_key)])
+def convert(
+    html: str = Depends(get_html_input),
+    allow_external: bool = Depends(get_allow_external),
+    settings: Settings = Depends(get_settings),
+    redis: Redis = Depends(get_redis),
+) -> Response:
+    cached = cache.get_pdf(redis, html, allow_external)
+    if cached is not None:
+        return Response(
+            cached, media_type="application/pdf", headers={"X-Cache": "HIT"}
+        )
+
+    try:
+        pdf = render_pdf(html, allow_external)
+    except Exception as exc:
+        raise HTTPException(500, f"Falha na renderização: {exc}")
+
+    cache.store_pdf(redis, html, allow_external, pdf, settings.cache_ttl_seconds)
+    return Response(pdf, media_type="application/pdf", headers={"X-Cache": "MISS"})
