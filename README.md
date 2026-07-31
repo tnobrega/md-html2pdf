@@ -39,6 +39,15 @@ docker build -t md-html2pdf:v1 .
 IMAGE=md-html2pdf:v1 docker compose -f docker-compose.image.yml up -d
 ```
 
+**Arquitetura:** `docker build` gera imagem da arquitetura da máquina onde
+roda — num Mac Apple Silicon sai `linux/arm64`, que **não roda** em
+servidor amd64. Para deploy em Linux amd64, builde com a plataforma
+explícita (o Dockerfile é agnóstico; funciona por emulação no Mac):
+
+```bash
+docker build --platform linux/amd64 -t md-html2pdf .
+```
+
 ---
 
 ## Autenticação

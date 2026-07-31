@@ -12,9 +12,15 @@ services:
     container_name: html2pdf-api
     ports:
       - "8000:8000"
-    env_file: .env
     environment:
+      API_KEYS: chave-dev-1,chave-dev-2
       REDIS_URL: redis://redis:6379/0
+      CACHE_TTL_SECONDS: 3600
+      ALLOW_EXTERNAL_ASSETS: "false"
+      MAX_HTML_BYTES: 10485760
+      JOB_TIMEOUT_SECONDS: 120
+      RESULT_TTL_SECONDS: 3600
+      ALLOWED_CLIENT: ""
     depends_on:
       redis:
         condition: service_healthy
@@ -28,9 +34,14 @@ services:
     image: ${IMAGE:-md-html2pdf:latest}
     container_name: html2pdf-worker
     command: python worker.py
-    env_file: .env
     environment:
+      API_KEYS: chave-dev-1,chave-dev-2
       REDIS_URL: redis://redis:6379/0
+      CACHE_TTL_SECONDS: 3600
+      ALLOW_EXTERNAL_ASSETS: "false"
+      MAX_HTML_BYTES: 10485760
+      JOB_TIMEOUT_SECONDS: 120
+      RESULT_TTL_SECONDS: 3600
     depends_on:
       redis:
         condition: service_healthy
