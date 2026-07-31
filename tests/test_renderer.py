@@ -204,3 +204,33 @@ def test_margin_da_api_vence_margin_do_documento():
     html = "<style>@page { margin: 40mm }</style><h1>t</h1>"
     pdf = render_pdf(html, margin="0", single_page=True)
     assert pdf[:5] == b"%PDF-"
+
+
+def test_default_do_servico_e_sem_margem():
+    from weasyprint import HTML
+
+    from app.renderer import _page_stylesheets
+
+    doc = HTML(string="<p>x</p>").render(stylesheets=_page_stylesheets(None))
+    box = doc.pages[0]._page_box
+    assert box.margin_top == 0 and box.margin_bottom == 0
+
+
+def test_documento_pode_declarar_margem_propria():
+    from weasyprint import HTML
+
+    from app.renderer import _page_stylesheets
+
+    html = "<style>@page { margin: 30px }</style><p>x</p>"
+    doc = HTML(string=html).render(stylesheets=_page_stylesheets(None))
+    assert doc.pages[0]._page_box.margin_top == 30
+
+
+def test_margin_da_api_vence_documento_e_default():
+    from weasyprint import HTML
+
+    from app.renderer import _page_stylesheets
+
+    html = "<style>@page { margin: 30px }</style><p>x</p>"
+    doc = HTML(string=html).render(stylesheets=_page_stylesheets("0"))
+    assert doc.pages[0]._page_box.margin_top == 0

@@ -129,6 +129,14 @@ def _make_url_fetcher(allow_external: bool) -> PolicyURLFetcher:
     return PolicyURLFetcher(allow_external)
 
 
+def _page_stylesheets(margin: str | None) -> list[CSS]:
+    """Precedência de margem: parâmetro da API (!important) > @page do
+    documento > padrão do serviço (sem margem)."""
+    if margin:
+        return [CSS(string=f"@page {{ margin: {margin} !important }}")]
+    return [CSS(string="@page { margin: 0 }")]
+
+
 def _content_height_px(document) -> float:
     """Altura ocupada pelo conteúdo na primeira página de um render.
 
@@ -154,10 +162,7 @@ def render_pdf(
 ) -> bytes:
     if margin is not None and not margin_is_valid(margin):
         raise ValueError(f"Margem inválida: {margin!r}")
-    # !important: o parâmetro da API deve vencer um eventual @page do documento
-    extra = (
-        [CSS(string=f"@page {{ margin: {margin} !important }}")] if margin else []
-    )
+    extra = _page_stylesheets(margin)
     fetcher = _make_url_fetcher(allow_external)
 
     if not single_page:
