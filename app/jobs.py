@@ -19,17 +19,26 @@ def _get_redis() -> Redis:
 
 
 def render_job(
-    html: str, allow_external: bool = False, margin: str | None = None
+    html: str,
+    allow_external: bool = False,
+    margin: str | None = None,
+    single_page: bool = False,
 ) -> bytes:
     settings = get_settings()
     redis = _get_redis()
 
-    cached = get_pdf(redis, html, allow_external, margin)
+    cached = get_pdf(redis, html, allow_external, margin, single_page)
     if cached is not None:
         return cached
 
-    pdf = render_pdf(html, allow_external, margin)
+    pdf = render_pdf(html, allow_external, margin, single_page)
     store_pdf(
-        redis, html, allow_external, pdf, settings.cache_ttl_seconds, margin
+        redis,
+        html,
+        allow_external,
+        pdf,
+        settings.cache_ttl_seconds,
+        margin,
+        single_page,
     )
     return pdf

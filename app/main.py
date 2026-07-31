@@ -22,6 +22,7 @@ from app.schemas import JobCreated, JobStatus
 class ConvertInput(NamedTuple):
     html: str
     margin: str | None
+    single_page: bool
 
 
 @asynccontextmanager
@@ -85,6 +86,15 @@ async def get_html_input(
             raise HTTPException(422, "Envie o arquivo HTML no campo 'file'")
         data = await upload.read()
         margin = form.get("margin")
+        raw_single = form.get("single_page")
+        if raw_single is None or raw_single == "":
+            single_page = False
+        elif isinstance(raw_single, str) and raw_single.lower() in (
+            "true", "1", "false", "0",
+        ):
+            single_page = raw_single.lower() in ("true", "1")
+        else:
+            raise HTTPException(422, "single_page deve ser true ou false")
     else:
         try:
             body = await request.json()
@@ -97,6 +107,9 @@ async def get_html_input(
             raise HTTPException(422, "Campo 'html' obrigatório")
         data = html.encode("utf-8")
         margin = body.get("margin")
+        single_page = body.get("single_page", False)
+        if not isinstance(single_page, bool):
+            raise HTTPException(422, "single_page deve ser booleano")
 
     if margin is not None and (
         not isinstance(margin, str) or not margin_is_valid(margin)
@@ -108,7 +121,9 @@ async def get_html_input(
         raise HTTPException(
             413, f"HTML excede o limite de {settings.max_html_bytes} bytes"
         )
-    return ConvertInput(data.decode("utf-8", errors="replace"), margin)
+    return ConvertInput(
+        data.decode("utf-8", errors="replace"), margin, single_page
+    )
 
 
 def get_allow_external(
@@ -137,20 +152,26 @@ def convert(
     settings: Settings = Depends(get_settings),
     redis: Redis = Depends(get_redis),
 ) -> Response:
-    html, margin = payload
-    cached = cache.get_pdf(redis, html, allow_external, margin)
+    html, margin, single_page = payload
+    cached = cache.get_pdf(redis, html, allow_external, margin, single_page)
     if cached is not None:
         return Response(
             cached, media_type="application/pdf", headers={"X-Cache": "HIT"}
         )
 
     try:
-        pdf = render_pdf(html, allow_external, margin)
+        pdf = render_pdf(html, allow_external, margin, single_page)
     except Exception as exc:
         raise HTTPException(500, f"Falha na renderização: {exc}")
 
     cache.store_pdf(
-        redis, html, allow_external, pdf, settings.cache_ttl_seconds, margin
+        redis,
+        html,
+        allow_external,
+        pdf,
+        settings.cache_ttl_seconds,
+        margin,
+        single_page,
     )
     return Response(pdf, media_type="application/pdf", headers={"X-Cache": "MISS"})
 
@@ -205,6 +226,7 @@ def create_job(
         payload.html,
         allow_external,
         payload.margin,
+        payload.single_page,
         job_timeout=settings.job_timeout_seconds,
         result_ttl=settings.result_ttl_seconds,
         failure_ttl=settings.result_ttl_seconds,

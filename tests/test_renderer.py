@@ -168,3 +168,24 @@ def test_margin_invalida(invalido):
     from app.renderer import margin_is_valid
 
     assert not margin_is_valid(invalido)
+
+
+def _n_paginas(pdf: bytes) -> int:
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    return len(PdfReader(BytesIO(pdf)).pages)
+
+
+def test_single_page_gera_pagina_unica():
+    html = "<h1>título</h1>" + "<p>parágrafo de teste</p>" * 300
+    assert _n_paginas(render_pdf(html)) > 1  # em A4 normal quebra em várias
+    assert _n_paginas(render_pdf(html, single_page=True)) == 1
+
+
+def test_single_page_com_margin():
+    html = "<h1>t</h1>" + "<p>x</p>" * 300
+    pdf = render_pdf(html, margin="12mm 0", single_page=True)
+    assert pdf[:5] == b"%PDF-"
+    assert _n_paginas(pdf) == 1

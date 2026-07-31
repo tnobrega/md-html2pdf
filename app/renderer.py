@@ -6,6 +6,7 @@
 
 import http.client
 import ipaddress
+import math
 import re
 import socket
 from urllib import request
@@ -128,14 +129,53 @@ def _make_url_fetcher(allow_external: bool) -> PolicyURLFetcher:
     return PolicyURLFetcher(allow_external)
 
 
+def _content_height_px(document) -> float:
+    """Altura ocupada pelo conteúdo na primeira página de um render.
+
+    A própria PageBox é excluída: ela sempre tem a altura total da página,
+    o que mascararia a medição.
+    """
+    page_box = document.pages[0]._page_box
+    bottoms = [
+        box.position_y + box.height
+        for box in page_box.descendants()
+        if box is not page_box
+        and isinstance(getattr(box, "height", None), (int, float))
+    ]
+    bottom_margin = getattr(page_box, "margin_bottom", 0) or 0
+    return max(bottoms, default=0) + bottom_margin
+
+
 def render_pdf(
-    html: str, allow_external: bool = False, margin: str | None = None
+    html: str,
+    allow_external: bool = False,
+    margin: str | None = None,
+    single_page: bool = False,
 ) -> bytes:
     if margin is not None and not margin_is_valid(margin):
         raise ValueError(f"Margem inválida: {margin!r}")
-    stylesheets = None
-    if margin:
-        stylesheets = [CSS(string=f"@page {{ margin: {margin} }}")]
-    return HTML(
-        string=html, url_fetcher=_make_url_fetcher(allow_external)
-    ).write_pdf(stylesheets=stylesheets)
+    extra = [CSS(string=f"@page {{ margin: {margin} }}")] if margin else []
+    fetcher = _make_url_fetcher(allow_external)
+
+    if not single_page:
+        return HTML(string=html, url_fetcher=fetcher).write_pdf(
+            stylesheets=extra or None
+        )
+
+    # Página única: 1º passo mede a altura do conteúdo numa página-sonda
+    # bem alta; 2º passo renderiza com a página do tamanho exato.
+    probe_mm = 10_000
+    for _ in range(3):
+        probe_css = extra + [CSS(string=f"@page {{ size: 210mm {probe_mm}mm }}")]
+        document = HTML(string=html, url_fetcher=fetcher).render(
+            stylesheets=probe_css
+        )
+        if len(document.pages) == 1:
+            break
+        probe_mm *= 4
+    else:
+        raise ValueError("Conteúdo grande demais para página única")
+
+    height_px = math.ceil(_content_height_px(document)) + 1
+    final_css = extra + [CSS(string=f"@page {{ size: 210mm {height_px}px }}")]
+    return HTML(string=html, url_fetcher=fetcher).write_pdf(stylesheets=final_css)

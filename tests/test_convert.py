@@ -95,3 +95,39 @@ def test_convert_multipart_com_margin(client):
     )
     assert resp.status_code == 200
     assert resp.content[:5] == b"%PDF-"
+
+
+def _n_paginas(pdf: bytes) -> int:
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    return len(PdfReader(BytesIO(pdf)).pages)
+
+
+def test_convert_single_page_json(client):
+    html = "<h1>t</h1>" + "<p>x</p>" * 100
+    resp = client.post(
+        "/convert", json={"html": html, "single_page": True}, headers=AUTH
+    )
+    assert resp.status_code == 200
+    assert _n_paginas(resp.content) == 1
+
+
+def test_convert_single_page_multipart(client):
+    conteudo = ("<h1>t</h1>" + "<p>x</p>" * 100).encode()
+    resp = client.post(
+        "/convert",
+        files={"file": ("p.html", conteudo, "text/html")},
+        data={"single_page": "true"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    assert _n_paginas(resp.content) == 1
+
+
+def test_convert_single_page_invalido_422(client):
+    resp = client.post(
+        "/convert", json={"html": "<h1>x</h1>", "single_page": "talvez"}, headers=AUTH
+    )
+    assert resp.status_code == 422

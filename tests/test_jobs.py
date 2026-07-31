@@ -112,3 +112,19 @@ def test_job_com_margin(client, sync_queue):
     assert client.get(f"/jobs/{job_id}", headers=AUTH).json()["status"] == "finished"
     pdf = client.get(f"/jobs/{job_id}/pdf", headers=AUTH)
     assert pdf.content[:5] == PDF_MAGIC
+
+
+def test_job_single_page(client, sync_queue):
+    html = "<h1>t</h1>" + "<p>x</p>" * 100
+    resp = client.post(
+        "/jobs", json={"html": html, "single_page": True}, headers=AUTH
+    )
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+    assert client.get(f"/jobs/{job_id}", headers=AUTH).json()["status"] == "finished"
+    pdf = client.get(f"/jobs/{job_id}/pdf", headers=AUTH).content
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    assert len(PdfReader(BytesIO(pdf)).pages) == 1
