@@ -128,3 +128,11 @@ def test_job_single_page(client, sync_queue):
     from pypdf import PdfReader
 
     assert len(PdfReader(BytesIO(pdf)).pages) == 1
+
+
+def test_job_com_markdown(client, sync_queue):
+    resp = client.post("/jobs", json={"markdown": "# Job MD"}, headers=AUTH)
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+    assert client.get(f"/jobs/{job_id}", headers=AUTH).json()["status"] == "finished"
+    assert client.get(f"/jobs/{job_id}/pdf", headers=AUTH).content[:5] == PDF_MAGIC

@@ -13,6 +13,7 @@ from rq.job import Job
 
 from app import cache
 from app import jobs as jobs_mod
+from app.md import md_to_html
 from app.auth import require_api_key
 from app.config import Settings, get_settings
 from app.renderer import _resolve_host, margin_is_valid, render_pdf
@@ -76,15 +77,26 @@ def get_redis(settings: Settings = Depends(get_settings)) -> Redis:
 async def get_html_input(
     request: Request, settings: Settings = Depends(get_settings)
 ) -> ConvertInput:
-    """Extrai HTML e opções do request: multipart (campos 'file' e 'margin')
-    ou JSON {'html': ..., 'margin': ...}."""
+    """Extrai o conteúdo (HTML ou Markdown) e as opções do request.
+
+    Multipart: campo 'file' (.html ou .md) + 'margin'/'single_page'.
+    JSON: exatamente um de 'html' ou 'markdown', + 'margin'/'single_page'.
+    Markdown é convertido para HTML com estilo padrão (app/md.py).
+    """
     content_type = request.headers.get("content-type", "")
+    is_markdown = False
     if content_type.startswith("multipart/form-data"):
         form = await request.form()
         upload = form.get("file")
         if upload is None or isinstance(upload, str):
-            raise HTTPException(422, "Envie o arquivo HTML no campo 'file'")
+            raise HTTPException(
+                422, "Envie o arquivo HTML ou Markdown no campo 'file'"
+            )
         data = await upload.read()
+        nome = (upload.filename or "").lower()
+        is_markdown = nome.endswith((".md", ".markdown")) or (
+            upload.content_type in ("text/markdown", "text/x-markdown")
+        )
         margin = form.get("margin")
         raw_single = form.get("single_page")
         if raw_single is None or raw_single == "":
@@ -102,10 +114,17 @@ async def get_html_input(
             raise HTTPException(
                 422, "Envie JSON {\"html\": \"...\"} ou multipart com campo 'file'"
             )
-        html = body.get("html") if isinstance(body, dict) else None
-        if not isinstance(html, str) or not html.strip():
-            raise HTTPException(422, "Campo 'html' obrigatório")
-        data = html.encode("utf-8")
+        if not isinstance(body, dict):
+            raise HTTPException(422, "Campo 'html' ou 'markdown' obrigatório")
+        html = body.get("html")
+        md_text = body.get("markdown")
+        if html is not None and md_text is not None:
+            raise HTTPException(422, "Envie apenas um: 'html' ou 'markdown'")
+        conteudo = md_text if md_text is not None else html
+        if not isinstance(conteudo, str) or not conteudo.strip():
+            raise HTTPException(422, "Campo 'html' ou 'markdown' obrigatório")
+        is_markdown = md_text is not None
+        data = conteudo.encode("utf-8")
         margin = body.get("margin")
         single_page = body.get("single_page", False)
         if not isinstance(single_page, bool):
@@ -121,9 +140,10 @@ async def get_html_input(
         raise HTTPException(
             413, f"HTML excede o limite de {settings.max_html_bytes} bytes"
         )
-    return ConvertInput(
-        data.decode("utf-8", errors="replace"), margin, single_page
-    )
+    texto = data.decode("utf-8", errors="replace")
+    if is_markdown:
+        texto = md_to_html(texto)
+    return ConvertInput(texto, margin, single_page)
 
 
 def get_allow_external(
