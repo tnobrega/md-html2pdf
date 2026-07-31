@@ -189,3 +189,18 @@ def test_single_page_com_margin():
     pdf = render_pdf(html, margin="12mm 0", single_page=True)
     assert pdf[:5] == b"%PDF-"
     assert _n_paginas(pdf) == 1
+
+
+def test_single_page_vence_page_do_documento():
+    # documento com @page próprio (size/margin) não pode impedir a página única
+    html = (
+        "<style>@page { size: A4; margin: 12mm 0 }</style>"
+        "<h1>t</h1>" + "<p>x</p>" * 300
+    )
+    assert _n_paginas(render_pdf(html, single_page=True)) == 1
+
+
+def test_margin_da_api_vence_margin_do_documento():
+    html = "<style>@page { margin: 40mm }</style><h1>t</h1>"
+    pdf = render_pdf(html, margin="0", single_page=True)
+    assert pdf[:5] == b"%PDF-"

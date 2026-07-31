@@ -154,7 +154,10 @@ def render_pdf(
 ) -> bytes:
     if margin is not None and not margin_is_valid(margin):
         raise ValueError(f"Margem inválida: {margin!r}")
-    extra = [CSS(string=f"@page {{ margin: {margin} }}")] if margin else []
+    # !important: o parâmetro da API deve vencer um eventual @page do documento
+    extra = (
+        [CSS(string=f"@page {{ margin: {margin} !important }}")] if margin else []
+    )
     fetcher = _make_url_fetcher(allow_external)
 
     if not single_page:
@@ -166,7 +169,9 @@ def render_pdf(
     # bem alta; 2º passo renderiza com a página do tamanho exato.
     probe_mm = 10_000
     for _ in range(3):
-        probe_css = extra + [CSS(string=f"@page {{ size: 210mm {probe_mm}mm }}")]
+        probe_css = extra + [
+            CSS(string=f"@page {{ size: 210mm {probe_mm}mm !important }}")
+        ]
         document = HTML(string=html, url_fetcher=fetcher).render(
             stylesheets=probe_css
         )
@@ -177,5 +182,7 @@ def render_pdf(
         raise ValueError("Conteúdo grande demais para página única")
 
     height_px = math.ceil(_content_height_px(document)) + 1
-    final_css = extra + [CSS(string=f"@page {{ size: 210mm {height_px}px }}")]
+    final_css = extra + [
+        CSS(string=f"@page {{ size: 210mm {height_px}px !important }}")
+    ]
     return HTML(string=html, url_fetcher=fetcher).write_pdf(stylesheets=final_css)
