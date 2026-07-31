@@ -25,6 +25,20 @@ docker compose up --build -d
 A API sobe em `http://localhost:8000`. Docs interativas (Swagger) em
 `http://localhost:8000/docs`.
 
+### Com imagem buildada localmente
+
+Se preferir buildar a imagem antes e subir o compose apontando para ela
+(útil em CI ou para versionar a imagem):
+
+```bash
+docker build -t md-html2pdf .
+docker compose -f docker-compose.image.yml up -d
+
+# ou com outra tag:
+docker build -t md-html2pdf:v1 .
+IMAGE=md-html2pdf:v1 docker compose -f docker-compose.image.yml up -d
+```
+
 ---
 
 ## Autenticação
