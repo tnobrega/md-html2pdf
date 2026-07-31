@@ -1,9 +1,11 @@
 """API do serviço html2pdf."""
 
 import ipaddress
+import re
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Annotated, NamedTuple
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from redis import Redis
@@ -24,6 +26,26 @@ class ConvertInput(NamedTuple):
     html: str
     margin: str | None
     single_page: bool
+    filename: str | None
+
+
+def _sanitize_filename(name: str) -> str:
+    """Remove caracteres perigosos para um header (path, aspas, CR/LF)."""
+    name = re.sub(r'[\\/"\r\n\x00-\x1f]', "", name).strip()
+    if not name:
+        raise HTTPException(422, "filename inválido")
+    if not name.lower().endswith(".pdf"):
+        name += ".pdf"
+    return name
+
+
+def _content_disposition(filename: str) -> str:
+    try:
+        filename.encode("latin-1")
+        return f'attachment; filename="{filename}"'
+    except UnicodeEncodeError:
+        # nomes com acentos/unicode usam a forma RFC 5987
+        return f"attachment; filename*=UTF-8''{quote(filename)}"
 
 
 @asynccontextmanager
@@ -98,6 +120,7 @@ async def get_html_input(
             upload.content_type in ("text/markdown", "text/x-markdown")
         )
         margin = form.get("margin")
+        filename = form.get("filename")
         raw_single = form.get("single_page")
         if raw_single is None or raw_single == "":
             single_page = False
@@ -126,6 +149,7 @@ async def get_html_input(
         is_markdown = md_text is not None
         data = conteudo.encode("utf-8")
         margin = body.get("margin")
+        filename = body.get("filename")
         single_page = body.get("single_page", False)
         if not isinstance(single_page, bool):
             raise HTTPException(422, "single_page deve ser booleano")
@@ -140,10 +164,15 @@ async def get_html_input(
         raise HTTPException(
             413, f"HTML excede o limite de {settings.max_html_bytes} bytes"
         )
+    if filename is not None:
+        if not isinstance(filename, str):
+            raise HTTPException(422, "filename deve ser string")
+        filename = _sanitize_filename(filename)
+
     texto = data.decode("utf-8", errors="replace")
     if is_markdown:
         texto = md_to_html(texto)
-    return ConvertInput(texto, margin, single_page)
+    return ConvertInput(texto, margin, single_page, filename)
 
 
 def get_allow_external(
@@ -172,11 +201,18 @@ def convert(
     settings: Settings = Depends(get_settings),
     redis: Redis = Depends(get_redis),
 ) -> Response:
-    html, margin, single_page = payload
+    html, margin, single_page, filename = payload
+
+    def _headers(cache_status: str) -> dict:
+        headers = {"X-Cache": cache_status}
+        if filename:
+            headers["Content-Disposition"] = _content_disposition(filename)
+        return headers
+
     cached = cache.get_pdf(redis, html, allow_external, margin, single_page)
     if cached is not None:
         return Response(
-            cached, media_type="application/pdf", headers={"X-Cache": "HIT"}
+            cached, media_type="application/pdf", headers=_headers("HIT")
         )
 
     try:
@@ -193,7 +229,7 @@ def convert(
         margin,
         single_page,
     )
-    return Response(pdf, media_type="application/pdf", headers={"X-Cache": "MISS"})
+    return Response(pdf, media_type="application/pdf", headers=_headers("MISS"))
 
 
 def get_queue(redis: Redis = Depends(get_redis)) -> Queue:
@@ -250,6 +286,7 @@ def create_job(
         job_timeout=settings.job_timeout_seconds,
         result_ttl=settings.result_ttl_seconds,
         failure_ttl=settings.result_ttl_seconds,
+        meta={"filename": payload.filename},
     )
     status = _STATUS_MAP.get(job.get_status(), "queued")
     return JobCreated(job_id=job.id, status=status)
@@ -275,4 +312,8 @@ def job_pdf(job_id: str, redis: Redis = Depends(get_redis)) -> Response:
     pdf = job.return_value()
     if not isinstance(pdf, bytes):
         raise HTTPException(410, "Resultado do job expirou")
-    return Response(pdf, media_type="application/pdf")
+    headers = {}
+    filename = (job.meta or {}).get("filename")
+    if filename:
+        headers["Content-Disposition"] = _content_disposition(filename)
+    return Response(pdf, media_type="application/pdf", headers=headers)

@@ -131,3 +131,50 @@ def test_convert_single_page_invalido_422(client):
         "/convert", json={"html": "<h1>x</h1>", "single_page": "talvez"}, headers=AUTH
     )
     assert resp.status_code == 422
+
+
+def test_convert_com_filename_no_json(client):
+    resp = client.post(
+        "/convert",
+        json={"html": "<h1>x</h1>", "filename": "Evidencia_Controle25.pdf"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    assert (
+        resp.headers["content-disposition"]
+        == 'attachment; filename="Evidencia_Controle25.pdf"'
+    )
+
+
+def test_convert_com_filename_no_multipart(client):
+    resp = client.post(
+        "/convert",
+        files={"file": ("p.html", b"<h1>x</h1>", "text/html")},
+        data={"filename": "relatorio-final"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    # .pdf é acrescentado se faltar
+    assert (
+        resp.headers["content-disposition"]
+        == 'attachment; filename="relatorio-final.pdf"'
+    )
+
+
+def test_convert_sem_filename_nao_tem_header(client):
+    resp = client.post("/convert", json={"html": "<h1>x</h1>"}, headers=AUTH)
+    assert "content-disposition" not in resp.headers
+
+
+def test_filename_sanitizado(client):
+    # barras, aspas e quebras de linha são removidas; .pdf é acrescentado
+    resp = client.post(
+        "/convert",
+        json={"html": "<h1>x</h1>", "filename": '../../etc/pas"swd\r\n'},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    assert (
+        resp.headers["content-disposition"]
+        == 'attachment; filename="....etcpasswd.pdf"'
+    )

@@ -181,6 +181,22 @@ Internamente renderiza duas vezes (mede a altura, depois gera no tamanho
 exato) — custa ~2x o tempo de render, por isso é opt-in. Combina com
 `margin`.
 
+### `filename` — nome do arquivo no download
+
+Faz a resposta incluir `Content-Disposition: attachment; filename="..."`,
+que define o nome do arquivo quando o PDF é baixado por navegador ou
+ferramenta que respeite o header. `.pdf` é acrescentado se faltar;
+caracteres de path e aspas são removidos. Sem o campo, o header não é
+enviado.
+
+```bash
+-F "filename=Evidencia_Controle25.pdf"
+-d '{"html": "...", "filename": "Evidencia_Controle25.pdf"}'
+```
+
+No fluxo assíncrono, o nome informado no `POST /jobs` é aplicado no
+download em `GET /jobs/{id}/pdf`.
+
 ---
 
 ## Imagens e CSS externos (segurança)

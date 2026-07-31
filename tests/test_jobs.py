@@ -136,3 +136,17 @@ def test_job_com_markdown(client, sync_queue):
     job_id = resp.json()["job_id"]
     assert client.get(f"/jobs/{job_id}", headers=AUTH).json()["status"] == "finished"
     assert client.get(f"/jobs/{job_id}/pdf", headers=AUTH).content[:5] == PDF_MAGIC
+
+
+def test_job_com_filename(client, sync_queue):
+    resp = client.post(
+        "/jobs",
+        json={"html": "<h1>x</h1>", "filename": "meu-relatorio.pdf"},
+        headers=AUTH,
+    )
+    job_id = resp.json()["job_id"]
+    pdf = client.get(f"/jobs/{job_id}/pdf", headers=AUTH)
+    assert (
+        pdf.headers["content-disposition"]
+        == 'attachment; filename="meu-relatorio.pdf"'
+    )
